@@ -1,5 +1,7 @@
 ---
 import type { Comment } from "../../lib/comments";
+import type { ReactionSummary } from "../../lib/reactions";
+import { ALLOWED_REACTIONS } from "../../lib/reactions";
 import Button from "../ui/Button.astro";
 import Field from "../ui/Field.astro";
 
@@ -8,9 +10,11 @@ interface Props {
   postId: number;
   /** Pre-fetched comments — the renderer batches one query for the whole page. */
   comments: Comment[];
+  /** Pre-fetched reaction counts keyed by commentId — same batching rationale. */
+  reactionsByComment?: Map<number, ReactionSummary[]>;
 }
 
-const { postId, comments } = Astro.props;
+const { postId, comments, reactionsByComment = new Map() } = Astro.props;
 
 // SQLite's CURRENT_TIMESTAMP stores UTC as "YYYY-MM-DD HH:MM:SS". JS needs a
 // "T" between date and time and a trailing "Z" to read that as UTC — without
@@ -42,6 +46,38 @@ const formatDate = (value: string) =>
             {/* Astro escapes {comment.commentText} automatically, so user text
                 can't inject HTML here. */}
             <p class="comment-text">{comment.commentText}</p>
+            <div class="reaction-bar" data-comment-id={comment.commentId}>
+              {(reactionsByComment.get(comment.commentId) ?? []).map((r: ReactionSummary) => (
+                <button
+                  type="button"
+                  class="reaction-btn"
+                  data-emoji={r.emoji}
+                  aria-label={`Reager med ${r.emoji}`}
+                >
+                  {r.emoji} <span class="reaction-count">{r.count}</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                class="reaction-btn reaction-add"
+                aria-label="Legg til reaksjon"
+                aria-expanded="false"
+              >
+                <span class="reaction-add-icon" aria-hidden="true">🙂+</span>
+              </button>
+              <div class="reaction-picker" hidden>
+                {ALLOWED_REACTIONS.map((emoji) => (
+                  <button
+                    type="button"
+                    class="reaction-btn reaction-pick"
+                    data-emoji={emoji}
+                    aria-label={`Reager med ${emoji}`}
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+            </div>
           </li>
         ))
       )
@@ -83,6 +119,11 @@ const formatDate = (value: string) =>
   // astro:page-load re-binds after every ClientRouter navigation, since the
   // swapped DOM takes the old form elements (and their listeners) with it.
   import type { Comment } from "../../lib/comments";
+  import type { ReactionSummary } from "../../lib/reactions";
+
+  // Må speile ALLOWED_REACTIONS i lib/reactions.ts — frontmatter-kode kjører
+  // kun på serveren og krysser ikke inn i klient-bundlet.
+  const ALLOWED_REACTIONS = ["🫪", "🤣", "🍻", "🤬", "🤢"] as const;
 
   // Duplicated from the frontmatter on purpose: frontmatter code runs on the
   // server only and does not cross into the client bundle.
@@ -138,8 +179,211 @@ const formatDate = (value: string) =>
 
       item.appendChild(meta);
       item.appendChild(text);
+      item.appendChild(buildReactionBar(comment.commentId));
       list.appendChild(item);
     }
+  }
+
+  // Bygger reaksjonslinjen for én kommentar — brukes både av renderComments
+  // (nye kommentarer) og av markMine/renderReactions (oppdateringer).
+  function buildReactionBar(commentId: number): HTMLElement {
+    const bar = document.createElement("div");
+    bar.className = "reaction-bar";
+    bar.dataset.commentId = String(commentId);
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "reaction-btn reaction-add";
+    addBtn.setAttribute("aria-label", "Legg til reaksjon");
+    addBtn.setAttribute("aria-expanded", "false");
+    const icon = document.createElement("span");
+    icon.className = "reaction-add-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = "🙂+";
+    addBtn.appendChild(icon);
+    bar.appendChild(addBtn);
+
+    const picker = document.createElement("div");
+    picker.className = "reaction-picker";
+    picker.hidden = true;
+    for (const emoji of ALLOWED_REACTIONS) {
+      const pick = document.createElement("button");
+      pick.type = "button";
+      pick.className = "reaction-btn reaction-pick";
+      pick.dataset.emoji = emoji;
+      pick.setAttribute("aria-label", `Reager med ${emoji}`);
+      pick.textContent = emoji;
+      picker.appendChild(pick);
+    }
+    bar.appendChild(picker);
+
+    bindReactionBar(bar);
+    return bar;
+  }
+
+  // --- Reaksjoner ---
+
+  // Tilfeldig, vedvarende besøkende-ID i localStorage. Dette er spam-motstand
+  // (én reaksjon per besøkende per emoji), ikke autentisering.
+  function getVisitorId(): string {
+    const KEY = "comment-visitor-id";
+    let id = localStorage.getItem(KEY);
+    if (!id) {
+      id = crypto.randomUUID();
+      localStorage.setItem(KEY, id);
+    }
+    return id;
+  }
+
+  // Hvilke reaksjoner denne besøkende allerede har satt, per kommentar.
+  // Hydreres fra GET-endepunktet (som slår opp i DB-en på visitorId) ved
+  // lasting, så highlightene overlever side-reload.
+  const myReactions = new Map<number, Set<string>>();
+
+  function markMine(bar: HTMLElement) {
+    const commentId = Number(bar.dataset.commentId);
+    const mine = myReactions.get(commentId) ?? new Set<string>();
+    // Kun telleknapper — ikke picker-knappene, som også har data-emoji men
+    // aldri skal highlightes.
+    for (const btn of bar.querySelectorAll<HTMLButtonElement>(
+      ".reaction-btn[data-emoji]:not(.reaction-pick)",
+    )) {
+      btn.classList.toggle("reacted", mine.has(btn.dataset.emoji ?? ""));
+    }
+  }
+
+  function renderReactions(bar: HTMLElement, summaries: ReactionSummary[]) {
+    // Fjern eksisterende telleknapper (behold +/- og picker), bygg nye med
+    // createElement + textContent — aldri innerHTML med data fra serveren.
+    for (const btn of bar.querySelectorAll<HTMLButtonElement>(
+      ".reaction-btn:not(.reaction-add):not(.reaction-pick)",
+    )) {
+      btn.remove();
+    }
+    const addBtn = bar.querySelector<HTMLButtonElement>(".reaction-add");
+    const picker = bar.querySelector<HTMLElement>(".reaction-picker");
+
+    for (const summary of summaries) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "reaction-btn";
+      btn.dataset.emoji = summary.emoji;
+      btn.setAttribute("aria-label", `Reager med ${summary.emoji}`);
+
+      const emoji = document.createElement("span");
+      emoji.textContent = summary.emoji;
+      const count = document.createElement("span");
+      count.className = "reaction-count";
+      count.textContent = String(summary.count);
+
+      btn.appendChild(emoji);
+      btn.appendChild(count);
+      if (picker) {
+        bar.insertBefore(btn, picker);
+      } else if (addBtn) {
+        bar.insertBefore(btn, addBtn);
+      } else {
+        bar.appendChild(btn);
+      }
+    }
+
+    markMine(bar);
+  }
+
+  async function refreshReactions(section: HTMLElement) {
+    const postId = Number(section.dataset.postId);
+    const res = await fetch(`/api/reactions?postId=${postId}&visitorId=${encodeURIComponent(getVisitorId())}`);
+    if (!res.ok) return;
+    const data = (await res.json()) as {
+      reactions: Record<string, ReactionSummary[]>;
+    };
+    // Oppdater mine reaksjoner mens vi holder på — brukes av markMine og av
+    // den optimistiske toggelen.
+    for (const [commentId, summaries] of Object.entries(data.reactions)) {
+      myReactions.set(
+        Number(commentId),
+        new Set(summaries.filter((s) => s.mine).map((s) => s.emoji)),
+      );
+    }
+    for (const bar of section.querySelectorAll<HTMLElement>(".reaction-bar")) {
+      renderReactions(bar, data.reactions[bar.dataset.commentId ?? ""] ?? []);
+    }
+  }
+
+  async function toggleReaction(bar: HTMLElement, emoji: string) {
+    const section = bar.closest<HTMLElement>(".comments");
+    const commentId = Number(bar.dataset.commentId);
+    if (!section || !Number.isInteger(commentId)) return;
+
+    // Optimistisk oppdatering for telleren som ALLEREDE vises — føles
+    // øyeblikkelig. En emoji som ikke har en telleknapp ennå (første reaksjon)
+    // eller som skal fjernes (teller på vei til 0) kan ikke oppdateres her;
+    // refreshReactions under bygger/fjerner knappene fra serverens tilstand.
+    const countEl = bar.querySelector<HTMLSpanElement>(
+      `.reaction-btn[data-emoji="${CSS.escape(emoji)}"]:not(.reaction-pick) .reaction-count`,
+    );
+    const wasReacted = myReactions.get(commentId)?.has(emoji) ?? false;
+    if (countEl) {
+      countEl.textContent = String(Math.max(0, Number(countEl.textContent ?? "0") + (wasReacted ? -1 : 1)));
+    }
+    const mine = myReactions.get(commentId) ?? new Set<string>();
+    if (wasReacted) mine.delete(emoji);
+    else mine.add(emoji);
+    myReactions.set(commentId, mine);
+    markMine(bar);
+
+    try {
+      const res = await fetch("/api/reactions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ commentId, emoji, visitorId: getVisitorId() }),
+      });
+      if (!res.ok) throw new Error("reaction failed");
+      // Alltid hent serverens tilstand etter en vellykket toggle: den er
+      // kilden til sannhet for hvilke knapper som finnes — nye emojier får
+      // telleknapp, emojier på 0 fjernes. Uten dette dukker første reaksjon
+      // med en ny emoji aldri opp uten reload.
+      await refreshReactions(section);
+    } catch {
+      // Rull tilbake ved feil: hent ekte tellere fra serveren.
+      await refreshReactions(section);
+    }
+  }
+
+  function bindReactionBar(bar: HTMLElement) {
+    markMine(bar);
+
+    const addBtn = bar.querySelector<HTMLButtonElement>(".reaction-add");
+    const picker = bar.querySelector<HTMLElement>(".reaction-picker");
+    if (addBtn && picker) {
+      addBtn.addEventListener("click", () => {
+        const open = picker.hidden;
+        picker.hidden = !open;
+        addBtn.setAttribute("aria-expanded", String(open));
+      });
+    }
+
+    // Én listener per reaksjonslinje, ikke delegert på document — samme
+    // grunn som submit-bindingen over (ClientRouter-racet).
+    bar.addEventListener("click", (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(".reaction-btn");
+      if (!btn || !btn.dataset.emoji) return;
+      toggleReaction(bar, btn.dataset.emoji);
+      // Lukk pickeren etter valg
+      if (picker && !btn.classList.contains("reaction-add")) {
+        picker.hidden = true;
+        addBtn?.setAttribute("aria-expanded", "false");
+      }
+    });
+  }
+
+  function bindReactions(section: HTMLElement) {
+    for (const bar of section.querySelectorAll<HTMLElement>(".reaction-bar")) {
+      bindReactionBar(bar);
+    }
+    // Hydrer hvilke reaksjoner som er "mine" fra serveren, så highlightene
+    // overlever side-reload (server-renderen kan ikke vite dette selv).
+    refreshReactions(section);
   }
 
   document.addEventListener("astro:page-load", () => {
@@ -148,8 +392,7 @@ const formatDate = (value: string) =>
     const forms = document.querySelectorAll<HTMLFormElement>(".comment-form");
 
     for (const form of forms) {
-      form.addEventListener("submit", async (e) => {
-        e.preventDefault();
+      form.addEventListener("submit", async (e) => {        e.preventDefault();
 
         const section = form.closest<HTMLElement>(".comments");
         const list = section?.querySelector<HTMLElement>(".comment-list") ?? null;
@@ -204,11 +447,19 @@ const formatDate = (value: string) =>
           if (refresh.ok) {
             const data = (await refresh.json()) as { comments: Comment[] };
             renderComments(list, data.comments);
+            // Den nye kommentarens reaksjonslinje må også fylles med tellere
+            // (og bindes — renderComments bygger ferske barer uten lyttere).
+            await refreshReactions(section);
           }
         } finally {
           if (submitButton) submitButton.disabled = false;
         }
       });
+    }
+
+    // Bind reaksjonslyttere på nytt etter hver ClientRouter-navigasjon
+    for (const section of document.querySelectorAll<HTMLElement>(".comments")) {
+      bindReactions(section);
     }
   });
 </script>

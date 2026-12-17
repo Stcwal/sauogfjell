@@ -6,6 +6,7 @@ import Stack from "../ui/Stack.astro";
 import Tag from "../ui/Tag.astro";
 import { getTagColor } from "../../lib/tags";
 import { getAllComments } from "../../lib/comments";
+import { getAllReactions } from "../../lib/reactions";
 import { getPostIdMap, postIdentityKey } from "../../lib/posts";
 
 interface Props {
@@ -25,6 +26,7 @@ const posts = await getCollection(collection, ({ data }) => {
 // dermed ingen kommentarseksjon — se oppslaget i render-loopen under.
 const postIdMap = await getPostIdMap();
 const commentsByPost = await getAllComments();
+const reactionsByPost = await getAllReactions();
 
 posts.sort((a, b) => {
   //Sorterer først på publishDate, så editDate
@@ -76,6 +78,7 @@ const formatDate = (date: Date) =>
               <Comments
                 postId={postId}
                 comments={commentsByPost.get(postId) ?? []}
+                reactionsByComment={reactionsByPost.get(postId)}
               />
             ) : null}
             {i < posts.length - 1 ? <hr /> : null}
