@@ -488,6 +488,71 @@ h6 {
   color: var(--color-danger);
 }
 
+/* REAKSJONER. Også i global.css av samme grunn som kommentarene: klient-
+   scriptet bygger nye reaksjonsknapper med createElement, som aldri får
+   Astros scoping-attributter. */
+.reaction-bar {
+  margin-top: var(--space-1);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  position: relative;
+}
+
+.reaction-btn {
+  font-family: var(--font-body);
+  font-size: var(--font-size-1);
+  padding: 0 var(--space-2);
+  background: transparent;
+  color: var(--color-text);
+  border-style: var(--border-style);
+  border-width: var(--border-width);
+  border-color: var(--border-color-subtle);
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  line-height: 1.6;
+}
+
+.reaction-btn:hover {
+  background: var(--color-surface-hover);
+}
+
+/* Reaksjonen denne besøkende allerede har satt */
+.reaction-btn.reacted {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  border-color: var(--color-accent);
+}
+
+.reaction-count {
+  font-size: var(--font-size-1);
+}
+
+/* "+ reager"-knappen som åpner emoji-velgeren */
+.reaction-add {
+  color: var(--color-text-muted);
+}
+
+.reaction-picker {
+  position: absolute;
+  bottom: calc(100% + var(--space-1));
+  left: 0;
+  z-index: 1;
+  display: flex;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  background: var(--color-surface-raised);
+  border-style: var(--border-style);
+  border-width: var(--border-width-strong);
+  border-color: var(--border-color-strong);
+  border-radius: var(--radius-2);
+}
+
+.reaction-picker[hidden] {
+  display: none;
+}
+
 /* SPRÅK-GREIER. Setter preferanse for språk. Takk til Claude for denne. */
 [data-language="norwegian"] [data-language]:not([data-language="norwegian"]) {
   display: none;  
